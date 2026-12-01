@@ -1,0 +1,102 @@
+# Updates Casks/vestra-player.rb to the latest vestra-player release:
+# version and sha256 of the versioned DMG. The DMG's checksum must match the
+# release's SHA256SUMS asset before the cask changes. Commits to main with the
+# workflow's own GITHUB_TOKEN; no other secrets.
+name: Bump cask
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bump-cask
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      CASK: Casks/vestra-player.rb
+      UPSTREAM: vestrasys/vestra-player
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Find the latest release
+        id: latest
+        run: |
+          set -euo pipefail
+          # `gh release view` without a tag: the latest release (no drafts or prereleases).
+          tag=$(gh release view --repo "$UPSTREAM" --json tagName --jq .tagName)
+          if ! [[ "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::unexpected release tag: $tag"
+            exit 1
+          fi
+          latest=${BASH_REMATCH[1]}
+          current=$(sed -n -E 's/^  version "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$CASK")
+          if [ -z "$current" ]; then
+            echo "::error::no version line in $CASK"
+            exit 1
+          fi
+          echo "current $current, latest $latest"
+          newest=$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -n 1)
+          if [ "$latest" = "$current" ] || [ "$newest" != "$latest" ]; then
+            echo "Cask is up to date."
+            echo "bump=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "bump=true" >> "$GITHUB_OUTPUT"
+            echo "version=$latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download and verify the DMG
+        id: dmg
+        if: steps.latest.outputs.bump == 'true'
+        env:
+          VERSION: ${{ steps.latest.outputs.version }}
+        run: |
+          set -euo pipefail
+          file="VestraPlayer-${VERSION}-macos-arm64.dmg"
+          dir="$RUNNER_TEMP/release"
+          mkdir -p "$dir"
+          gh release download "v${VERSION}" --repo "$UPSTREAM" --dir "$dir" \
+            --pattern "$file" --pattern SHA256SUMS
+          actual=$(sha256sum "$dir/$file" | cut -d ' ' -f 1)
+          # SHA256SUMS lines: "<sha256> *<file>" (or two spaces instead of " *").
+          expected=$(awk -v f="$file" '{ name = $2; sub(/^\*/, "", name); if (name == f) print $1 }' "$dir/SHA256SUMS")
+          if ! [[ "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::no single sha256 for $file in SHA256SUMS"
+            exit 1
+          fi
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::$file sha256 $actual does not match SHA256SUMS ($expected)"
+            exit 1
+          fi
+          echo "sha256=$actual" >> "$GITHUB_OUTPUT"
+
+      - name: Update the cask and commit
+        if: steps.latest.outputs.bump == 'true'
+        env:
+          VERSION: ${{ steps.latest.outputs.version }}
+          SHA256: ${{ steps.dmg.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          sed -i -E \
+            -e "s/^  version \"[0-9]+\.[0-9]+\.[0-9]+\"$/  version \"${VERSION}\"/" \
+            -e "s/^  sha256 \"[0-9a-f]{64}\"$/  sha256 \"${SHA256}\"/" \
+            "$CASK"
+          grep -qx "  version \"${VERSION}\"" "$CASK"
+          grep -qx "  sha256 \"${SHA256}\"" "$CASK"
+          git diff
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "vestra-player ${VERSION}"
+          git push origin HEAD:main
