@@ -1,6 +1,6 @@
 cask "vestra-player" do
-  version "0.11.15"
-  sha256 "9d99f993bd190d959f10fc3c025046856e686980091f99a60ff0f175664c6521"
+  version "0.11.17"
+  sha256 "a33a989891f8a6ec7f575edbb73ffc89bef1dfb0050005101b779cb7fb9e1d06"
 
   url "https://github.com/vestrasys/vestra-player/releases/download/v#{version}/VestraPlayer-#{version}-macos-arm64.dmg",
       verified: "github.com/vestrasys/vestra-player/"
